@@ -1,0 +1,23 @@
+[package]
+name = "cryptexnotes-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CryptexNotes Tauri 2 native multiplatform shell"
+
+[lib]
+name = "cryptexnotes_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+cryptex-core = { path = "../crates/cryptex-core" }
+tauri = { version = "2", features = [] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+zeroize = "1.8"

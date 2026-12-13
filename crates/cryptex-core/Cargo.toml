@@ -1,0 +1,43 @@
+[package]
+name = "cryptex-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-Knowledge & Post-Quantum (NSA CNSA 2.0 / NIST FIPS 203 & 204) encrypted notes & calendar engine"
+
+[dependencies]
+# Symmetric AEAD & Hashing
+chacha20poly1305 = "0.10"
+argon2 = { version = "0.5", features = ["zeroize"] }
+blake3 = "1.5"
+hkdf = "0.12"
+sha2 = "0.10"
+sha3 = "0.10"
+subtle = "2.5"
+zeroize = { version = "1.8", features = ["derive"] }
+
+# Post-Quantum (NIST FIPS 203 ML-KEM-1024 & NIST FIPS 204 ML-DSA-87) + Classical Ed25519
+fips203 = { version = "0.5", default-features = false, features = ["default-rng", "ml-kem-1024"] }
+fips204 = { version = "0.5", default-features = false, features = ["default-rng", "ml-dsa-87"] }
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
+
+# CSPRNG
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+# Zero-Leak Opaque Blob Storage
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Pure-Rust Compression for PQ Backup Snapshots
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+
+# Serialization, IDs, Time, Errors
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+base64 = "0.22"
+hex = "0.4"
+
+[dev-dependencies]
+tempfile = "3.14"
