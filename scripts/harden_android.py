@@ -75,8 +75,9 @@ def stabilize_gradle_sdk():
 
     src = APP_GRADLE.read_text(encoding="utf-8")
 
-    # Pin stable Android 15 (API 35) compileSdk & targetSdk and minSdk 24 (Android 7.0+)
-    src = re.sub(r"compileSdk\s*=\s*\d+", "compileSdk = 35", src)
+    # Pin compileSdk = 36 (Android 16 stable, required by :tauri-android 2.13),
+    # targetSdk = 35 (Android 15 stable), and minSdk = 24 (Android 7.0+)
+    src = re.sub(r"compileSdk\s*=\s*\d+", "compileSdk = 36", src)
     src = re.sub(r"targetSdk\s*=\s*\d+", "targetSdk = 35", src)
     src = re.sub(r"minSdk\s*=\s*\d+", "minSdk = 24", src)
 
