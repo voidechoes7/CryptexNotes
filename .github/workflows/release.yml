@@ -107,7 +107,7 @@ jobs:
         run: |
           mkdir -p release-artifacts
           find target src-tauri/target -path "*/bundle/deb/*.deb" -exec cp {} release-artifacts/ \; 2>/dev/null || true
-          find target src-tauri/target -path "*/bundle/appimage/*.AppImage" -exec cp {} release-artifacts/ \; 2>/dev/null || true
+          find target src-tauri/target -path "*/bundle/appimage/CryptexNotes*.AppImage" -exec cp {} release-artifacts/ \; 2>/dev/null || true
           ls -lh release-artifacts/
           test -n "$(ls -A release-artifacts/ 2>/dev/null)"
       - uses: actions/upload-artifact@v4
@@ -141,27 +141,29 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Configure preinstalled Android SDK, NDK & Build-Tools
+      - name: Configure preinstalled Android SDK 35, NDK & Build-Tools 35.0.0
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMGR="$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)"
           echo "Using sdkmanager: ${SDKMGR}"
           yes | "${SDKMGR}" --licenses >/dev/null 2>&1 || true
-          "${SDKMGR}" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+          "${SDKMGR}" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
           echo "ANDROID_HOME=${SDK_ROOT}" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> $GITHUB_ENV
           echo "NDK_HOME=${SDK_ROOT}/ndk/26.3.11579264" >> $GITHUB_ENV
           echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/26.3.11579264" >> $GITHUB_ENV
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Initialize Tauri Android & Apply OPSEC Hardening
+      - name: Initialize Tauri Android & Apply OPSEC Hardening (SDK 35 + Zero INTERNET + FLAG_SECURE)
         run: |
           pnpm tauri android init --ci
           python3 scripts/harden_android.py
           pnpm tauri icon assets/app-icon.png || true
       - name: Build Release APK (aarch64 + armv7 universal)
+        env:
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: pnpm tauri android build --apk --target aarch64 --target armv7
-      - name: Sign APK with persistent keystore (zipalign + apksigner)
+      - name: Sign APK with persistent keystore (zipalign + apksigner v1/v2/v3)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -176,12 +178,16 @@ jobs:
             UNSIGNED_APK="$(find src-tauri/gen/android/app/build/outputs/apk -name "*release*.apk" | head -n 1)"
           fi
           test -n "${UNSIGNED_APK}"
-          BUILD_TOOLS="${ANDROID_HOME}/build-tools/34.0.0"
-          "${BUILD_TOOLS}/zipalign" -f -v -p 4 "${UNSIGNED_APK}" release-artifacts/CryptexNotes-aligned.apk
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+          "${BUILD_TOOLS}/zipalign" -f -v -P 16 4 "${UNSIGNED_APK}" release-artifacts/CryptexNotes-aligned.apk
 
           if [[ -n "${KEYSTORE_B64:-}" ]]; then
             echo "${KEYSTORE_B64}" | base64 -d > release.keystore
             "${BUILD_TOOLS}/apksigner" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --min-sdk-version 24 \
               --ks release.keystore \
               --ks-pass "pass:${KEYSTORE_PASS}" \
               --ks-key-alias "${KEY_ALIAS}" \
@@ -190,9 +196,13 @@ jobs:
               release-artifacts/CryptexNotes-aligned.apk
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; signing with ephemeral release key."
-            keytool -genkey -v -keystore ephemeral.keystore -alias cryptex -keyalg RSA -keysize 4096 -validity 10000 \
+            keytool -genkey -v -keystore ephemeral.keystore -alias cryptex -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass cryptex-temp-pass -keypass cryptex-temp-pass -dname "CN=CryptexNotes,O=ZeroKnowledge,C=MX"
             "${BUILD_TOOLS}/apksigner" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --min-sdk-version 24 \
               --ks ephemeral.keystore \
               --ks-pass pass:cryptex-temp-pass \
               --ks-key-alias cryptex \
@@ -201,7 +211,7 @@ jobs:
               release-artifacts/CryptexNotes-aligned.apk
           fi
           rm -f release-artifacts/CryptexNotes-aligned.apk release.keystore ephemeral.keystore
-      - name: Mandatory aapt2 Security Audit (Zero INTERNET & allowBackup=false)
+      - name: Mandatory aapt2 & apksigner Security Audit (SDK 35, Zero INTERNET & allowBackup=false)
         run: bash scripts/audit_android_apk.sh release-artifacts/CryptexNotes-android-offline.apk
       - uses: actions/upload-artifact@v4
         with:
