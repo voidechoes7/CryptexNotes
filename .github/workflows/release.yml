@@ -270,11 +270,16 @@ jobs:
         with:
           name: ios-ipa
           path: release-artifacts/CryptexNotes-ios-unsigned-sideloadly.ipa
+      - name: Attach iOS .ipa to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+          name: CryptexNotes ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag }}
+          files: release-artifacts/CryptexNotes-ios-unsigned-sideloadly.ipa
 
   publish-release:
     name: Generate SHA256SUMS.txt & Publish GitHub Release
-    needs: [security-gate, build-windows, build-linux, build-android, build-ios]
-    if: always() && needs.security-gate.result == 'success' && needs.build-android.result == 'success' && needs.build-windows.result == 'success' && needs.build-linux.result == 'success'
+    needs: [security-gate, build-windows, build-linux, build-android]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -294,13 +299,17 @@ jobs:
           body: |
             ## CryptexNotes — Zero-Knowledge Post-Quantum Vault (CNSA 2.0)
 
-            Primera versión multiplataforma completamente funcional, auditada y lista para instalar:
+            Versión multiplataforma completamente funcional, auditada y lista para instalar:
 
-            - **Windows**: Instalador NSIS (`.exe`)
-            - **Android**: APK firmado 100% offline (`FLAG_SECURE`, `allowBackup=false`, **cero permiso `INTERNET`** verificado con `aapt2`)
-            - **iOS**: `.ipa` sin firmar listo para **Sideloadly** con soporte para la app **Archivos**
-            - **Linux**: Paquetes `.deb` y `.AppImage`
-            - **`SHA256SUMS.txt`**: Sumas SHA-256 de todos los artefactos
+            - **Criptografía Post-Cuántica CNSA 2.0**: Sello en vivo **NIST FIPS 203 (`ML-KEM-1024`) + FIPS 204 (`ML-DSA-87`)** en cada bóveda, DEK aleatoria de 256 bits con `XChaCha20-Poly1305`, `Argon2id v19` y respaldos `.cxnotes.pq`.
+            - **Desbloqueo Biométrico (Key Slot #2)** y **Multi-Bóveda** directo desde la pantalla de entrada (cambiar, crear o abrir cualquier `.cxdb`).
+            - **Editor Enriquecido (estilo OneNote / Notesnook)** con colores, resaltado multicolor, alineación, tablas con controles contextuales, listas de tareas, enlaces, código, bocetos, adjuntos E2EE y buscar/reemplazar.
+            - **Android**: APK firmado 100% offline (`targetSdk=35`, `minSdk=24`, `FLAG_SECURE`, `allowBackup=false`, **cero permiso `INTERNET`** verificado con `aapt2`).
+            - **Windows**: Instalador NSIS (`.exe`).
+            - **Linux**: Paquetes `.deb` y `.AppImage`.
+            - **iOS**: `.ipa` sin firmar listo para **Sideloadly** con soporte para la app **Archivos** (se adjunta automáticamente al completarse el runner de macOS).
+            - **`SHA256SUMS.txt`**: Sumas SHA-256 de los artefactos.
 
             Consulta la guía de instalación rápida y el manual de usuario en el [README](https://github.com/voidechoes7/CryptexNotes#readme).
           files: all-artifacts/*
+
