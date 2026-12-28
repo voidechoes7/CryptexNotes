@@ -221,7 +221,7 @@ jobs:
   build-ios:
     name: Build iOS (.ipa Unsigned Sideloadly-Ready)
     needs: security-gate
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash
@@ -273,7 +273,8 @@ jobs:
 
   publish-release:
     name: Generate SHA256SUMS.txt & Publish GitHub Release
-    needs: [build-windows, build-linux, build-android, build-ios]
+    needs: [security-gate, build-windows, build-linux, build-android, build-ios]
+    if: always() && needs.security-gate.result == 'success' && needs.build-android.result == 'success' && needs.build-windows.result == 'success' && needs.build-linux.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
