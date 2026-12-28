@@ -130,10 +130,24 @@ export interface VaultSettings {
   sync_folder_path: string | null;
 }
 
+export interface VaultDescriptor {
+  id: string;
+  name: string;
+  path: string;
+  initialized: boolean;
+  biometric_enabled: boolean;
+  pq_live_verified: boolean;
+  is_active: boolean;
+  size_bytes: number;
+}
+
 export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
   has_hardware_pepper: boolean;
+  biometric_enabled: boolean;
+  pq_live_verified: boolean;
+  pq_fingerprint: string | null;
   kdf_m_kib: number;
   kdf_t: number;
   kdf_p: number;

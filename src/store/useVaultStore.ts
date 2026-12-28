@@ -1,4 +1,9 @@
 import { create } from "zustand";
+import {
+  authenticateAndGetBiometricToken,
+  clearBiometricToken,
+  enrollBiometricToken,
+} from "../lib/biometrics";
 import { clearAllLocalReminders, syncLocalReminders, type ScheduledReminder } from "../lib/notifications";
 import { vaultApi } from "../lib/vaultApi";
 import type {
@@ -10,6 +15,7 @@ import type {
   Notebook,
   RecurrenceRule,
   Section,
+  VaultDescriptor,
   VaultSettings,
   VaultStatus,
 } from "../types/vault";
@@ -20,6 +26,7 @@ export type NoteFilterMode = "all" | "pinned" | "favorites" | "trash" | "noteboo
 interface VaultStoreState {
   // Strictly RAM-only state (NEVER persisted to LocalStorage or IndexedDB)
   status: VaultStatus | null;
+  vaults: VaultDescriptor[];
   settings: VaultSettings;
   notebooks: Notebook[];
   sections: Section[];
@@ -47,6 +54,12 @@ interface VaultStoreState {
 
   // Actions
   initStatus: () => Promise<void>;
+  refreshVaultList: () => Promise<void>;
+  selectVault: (vaultPath: string) => Promise<void>;
+  createNamedVault: (name: string, passphrase: string, hwPepper?: string | null) => Promise<void>;
+  enableBiometricUnlock: () => Promise<void>;
+  unlockWithBiometric: () => Promise<void>;
+  disableBiometricUnlock: () => Promise<void>;
   createVault: (passphrase: string, hwPepper?: string | null) => Promise<void>;
   unlockVault: (passphrase: string, hwPepper?: string | null) => Promise<void>;
   lockVault: () => Promise<void>;
@@ -131,6 +144,7 @@ function applyThemeToDom(settings: VaultSettings) {
 
 export const useVaultStore = create<VaultStoreState>((set, get) => ({
   status: null,
+  vaults: [],
   settings: { ...DEFAULT_SETTINGS },
   notebooks: [],
   sections: [],
@@ -156,8 +170,8 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
   activeReminder: null,
 
   initStatus: async () => {
-    const status = await vaultApi.status();
-    set({ status });
+    const [status, vaults] = await Promise.all([vaultApi.status(), vaultApi.listVaults()]);
+    set({ status, vaults });
     if (status.unlocked) {
       await get().refreshAll();
     } else {
@@ -165,9 +179,71 @@ export const useVaultStore = create<VaultStoreState>((set, get) => ({
     }
   },
 
+  refreshVaultList: async () => {
+    const vaults = await vaultApi.listVaults();
+    set({ vaults });
+  },
+
+  selectVault: async (vaultPath) => {
+    clearAllLocalReminders();
+    const status = await vaultApi.selectVault(vaultPath);
+    const vaults = await vaultApi.listVaults();
+    set({
+      status,
+      vaults,
+      notebooks: [],
+      sections: [],
+      notes: [],
+      lockedNoteStubs: [],
+      events: [],
+      doubleLocks: [],
+      tags: [],
+      selectedNoteId: null,
+    });
+  },
+
+  createNamedVault: async (name, passphrase, hwPepper) => {
+    const status = await vaultApi.createNamedVault(name, passphrase, hwPepper);
+    const vaults = await vaultApi.listVaults();
+    set({ status, vaults });
+    await get().refreshAll();
+    get().showToast(`Bóveda "${name}" creada con sello Post-Cuántico ML-KEM-1024 + ML-DSA-87.`, "success");
+  },
+
+  enableBiometricUnlock: async () => {
+    const active = get().vaults.find((v) => v.is_active);
+    const vaultKey = active?.path ?? "vault.cxdb";
+    const tokenB64 = await vaultApi.enableBiometric();
+    await enrollBiometricToken(vaultKey, tokenB64);
+    const [status, vaults] = await Promise.all([vaultApi.status(), vaultApi.listVaults()]);
+    set({ status, vaults });
+    get().showToast("Desbloqueo Biométrico (Huella / Face ID) activado en Key Slot #2.", "success");
+  },
+
+  unlockWithBiometric: async () => {
+    const active = get().vaults.find((v) => v.is_active);
+    const vaultKey = active?.path ?? "vault.cxdb";
+    const tokenB64 = await authenticateAndGetBiometricToken(vaultKey);
+    const status = await vaultApi.unlockBiometric(tokenB64);
+    set({ status });
+    await get().refreshAll();
+    get().showToast("Bóveda desbloqueada con biometría.", "success");
+  },
+
+  disableBiometricUnlock: async () => {
+    const active = get().vaults.find((v) => v.is_active);
+    const vaultKey = active?.path ?? "vault.cxdb";
+    await vaultApi.disableBiometric();
+    clearBiometricToken(vaultKey);
+    const [status, vaults] = await Promise.all([vaultApi.status(), vaultApi.listVaults()]);
+    set({ status, vaults });
+    get().showToast("Biometría desactivada y Key Slot #2 purgado con CSPRNG.", "info");
+  },
+
   createVault: async (passphrase, hwPepper) => {
     const status = await vaultApi.createVault(passphrase, hwPepper);
-    set({ status });
+    const vaults = await vaultApi.listVaults();
+    set({ status, vaults });
     await get().refreshAll();
     get().showToast("Bóveda Post-Cuántica creada y cifrada en reposo.", "success");
   },

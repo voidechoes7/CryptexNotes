@@ -12,6 +12,7 @@ import type {
   RecurrenceRule,
   SearchHit,
   Section,
+  VaultDescriptor,
   VaultSettings,
   VaultStatus,
 } from "../types/vault";
@@ -98,6 +99,10 @@ class InMemoryZeroKnowledgeEngine {
   realPassphrase = "";
   decoyPassphrase: string | null = null;
   hasHardwarePepper = false;
+  biometricToken: string | null = null;
+  activeVaultName = "Bóveda Principal";
+  activeVaultPath = "vault.cxdb";
+  extraVaults: { name: string; path: string; initialized: boolean }[] = [];
   activeKind: "real" | "decoy" = "real";
   real: MockCompartment = createEmptyCompartment();
   decoy: MockCompartment = createEmptyCompartment();
@@ -108,6 +113,10 @@ class InMemoryZeroKnowledgeEngine {
     this.realPassphrase = "";
     this.decoyPassphrase = null;
     this.hasHardwarePepper = false;
+    this.biometricToken = null;
+    this.activeVaultName = "Bóveda Principal";
+    this.activeVaultPath = "vault.cxdb";
+    this.extraVaults = [];
     this.activeKind = "real";
     this.real = createEmptyCompartment();
     this.decoy = createEmptyCompartment();
@@ -124,6 +133,9 @@ class InMemoryZeroKnowledgeEngine {
       initialized: this.initialized,
       unlocked: this.unlocked,
       has_hardware_pepper: this.hasHardwarePepper,
+      biometric_enabled: this.biometricToken !== null,
+      pq_live_verified: this.initialized,
+      pq_fingerprint: this.initialized ? "a7c9e21f40b38d5e19a7e2f8015b3d4a" : null,
       kdf_m_kib: 131072,
       kdf_t: 5,
       kdf_p: 4,
@@ -133,6 +145,82 @@ class InMemoryZeroKnowledgeEngine {
       locked_note_count: c ? c.notes.filter((n) => this.isDoubleLocked(c, n)).length : 0,
       pq_suite: PQ_SUITE,
     };
+  }
+
+  listVaults(): VaultDescriptor[] {
+    const base: VaultDescriptor[] = [
+      {
+        id: "primary",
+        name: "Bóveda Principal",
+        path: "vault.cxdb",
+        initialized: this.activeVaultPath === "vault.cxdb" ? this.initialized : true,
+        biometric_enabled: this.activeVaultPath === "vault.cxdb" && this.biometricToken !== null,
+        pq_live_verified: this.initialized,
+        is_active: this.activeVaultPath === "vault.cxdb",
+        size_bytes: this.initialized ? 65536 : 0,
+      },
+      ...this.extraVaults.map((v) => ({
+        id: v.path,
+        name: v.name,
+        path: v.path,
+        initialized: v.initialized,
+        biometric_enabled: this.activeVaultPath === v.path && this.biometricToken !== null,
+        pq_live_verified: v.initialized,
+        is_active: this.activeVaultPath === v.path,
+        size_bytes: v.initialized ? 49152 : 0,
+      })),
+    ];
+    return base;
+  }
+
+  selectVault(path: string): VaultStatus {
+    this.unlocked = false;
+    this.activeVaultPath = path;
+    const found = this.extraVaults.find((v) => v.path === path);
+    if (found) {
+      this.activeVaultName = found.name;
+      this.initialized = found.initialized;
+    } else if (path === "vault.cxdb") {
+      this.activeVaultName = "Bóveda Principal";
+    } else {
+      const name = path.split(/[/\\]/).pop()?.replace(/\.cxdb$/i, "") || "Externa";
+      this.extraVaults.push({ name: `Externa · ${name}`, path, initialized: false });
+      this.activeVaultName = `Externa · ${name}`;
+      this.initialized = false;
+    }
+    return this.status();
+  }
+
+  createNamedVault(name: string, passphrase: string, hwPepper?: string | null): VaultStatus {
+    const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-") || "vault";
+    const path = `vaults/${slug}.cxdb`;
+    if (!this.extraVaults.some((v) => v.path === path)) {
+      this.extraVaults.push({ name: name.trim(), path, initialized: true });
+    }
+    this.activeVaultName = name.trim();
+    this.activeVaultPath = path;
+    return this.createVault(passphrase, hwPepper);
+  }
+
+  enableBiometric(): string {
+    this.comp();
+    const token = btoa(makeUuid().slice(0, 32));
+    this.biometricToken = token;
+    return token;
+  }
+
+  unlockBiometric(tokenB64: string): VaultStatus {
+    if (!this.biometricToken || tokenB64 !== this.biometricToken) {
+      throw new Error("invalid biometric token");
+    }
+    this.unlocked = true;
+    this.activeKind = "real";
+    return this.status();
+  }
+
+  disableBiometric() {
+    this.comp();
+    this.biometricToken = null;
   }
 
   private isDoubleLocked(c: MockCompartment, note: Note): boolean {
@@ -904,6 +992,42 @@ export const mockEngine = new InMemoryZeroKnowledgeEngine();
 export const vaultApi = {
   status: (): Promise<VaultStatus> =>
     isTauriRuntime() ? tauriInvoke("vault_status") : Promise.resolve(mockEngine.status()),
+
+  listVaults: (): Promise<VaultDescriptor[]> =>
+    isTauriRuntime() ? tauriInvoke("list_vaults") : Promise.resolve(mockEngine.listVaults()),
+
+  selectVault: (vaultPath: string): Promise<VaultStatus> =>
+    isTauriRuntime()
+      ? tauriInvoke("select_vault", { vaultPath })
+      : Promise.resolve(mockEngine.selectVault(vaultPath)),
+
+  createNamedVault: (
+    name: string,
+    passphrase: string,
+    hardwarePepper?: string | null
+  ): Promise<VaultStatus> =>
+    isTauriRuntime()
+      ? tauriInvoke("create_named_vault", {
+          name,
+          passphrase,
+          hardwarePepper: hardwarePepper ?? null,
+        })
+      : Promise.resolve(mockEngine.createNamedVault(name, passphrase, hardwarePepper)),
+
+  enableBiometric: (): Promise<string> =>
+    isTauriRuntime()
+      ? tauriInvoke("vault_enable_biometric")
+      : Promise.resolve(mockEngine.enableBiometric()),
+
+  unlockBiometric: (biometricTokenB64: string): Promise<VaultStatus> =>
+    isTauriRuntime()
+      ? tauriInvoke("vault_unlock_biometric", { biometricTokenB64 })
+      : Promise.resolve(mockEngine.unlockBiometric(biometricTokenB64)),
+
+  disableBiometric: (): Promise<void> =>
+    isTauriRuntime()
+      ? tauriInvoke("vault_disable_biometric")
+      : Promise.resolve(mockEngine.disableBiometric()),
 
   createVault: (passphrase: string, hardwarePepper?: string | null): Promise<VaultStatus> =>
     isTauriRuntime()

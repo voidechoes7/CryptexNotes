@@ -89,19 +89,19 @@ export const App: React.FC = () => {
   const activeNote = notes.find((n) => n.id === selectedNoteId) ?? null;
 
   return (
-    <div className="h-full w-full flex flex-col overflow-hidden">
-      {/* Mobile Compact Header */}
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden">
+      {/* Mobile Compact Header with status-bar safe-area */}
       <div
-        className="md:hidden px-4 py-2.5 cx-glass border-b flex items-center justify-between shrink-0"
+        className="md:hidden px-3.5 pb-2.5 pt-safe cx-glass border-b flex items-center justify-between gap-2 shrink-0"
         style={{ borderColor: "var(--border-subtle)" }}
       >
-        <LogoMark variant={settings.logo_variant} size={30} showWordmark />
-        <div className="flex items-center gap-2">
+        <LogoMark variant={settings.logo_variant} size={28} showWordmark />
+        <div className="flex items-center gap-1.5 shrink-0">
           <span
             className="text-[10px] px-2 py-0.5 rounded-full border inline-flex items-center gap-1"
             style={{ borderColor: "var(--border-accent)", color: "var(--accent)" }}
           >
-            <ShieldCheck className="w-3 h-3" /> PQ-Shield
+            <ShieldCheck className="w-3 h-3" /> PQC
           </span>
           <button
             type="button"

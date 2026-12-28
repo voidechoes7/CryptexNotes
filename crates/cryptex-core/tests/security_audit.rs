@@ -663,3 +663,40 @@ fn test_ciphertext_only_sync_zero_plaintext_and_integrity() {
         Err(CryptexError::AuthenticationFailed)
     ));
 }
+
+#[test]
+fn test_live_pq_seal_and_biometric_key_slot() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("bio_pq.cxdb");
+
+    let mut vault = CryptexVault::open(&db_path, KdfProfile::Mobile).unwrap();
+    let st = vault
+        .create_vault(b"MasterBiometricPass!2026", None, Some(fast_compliant_kdf()))
+        .unwrap();
+
+    // Live Post-Quantum ML-KEM-1024 + ML-DSA-87 seal must be verified immediately
+    assert!(st.pq_live_verified);
+    assert!(st.pq_fingerprint.is_some());
+    assert!(!st.biometric_enabled);
+
+    // Enroll biometric Key Slot #2 -> returns 32-byte random token
+    let bio_token = vault.enable_biometric_unlock().unwrap();
+    assert!(vault.status().unwrap().biometric_enabled);
+
+    // Lock vault and unlock via biometric token
+    vault.lock();
+    assert!(!vault.is_unlocked());
+    let wrong_token = [0xAAu8; 32];
+    assert!(vault.unlock_with_biometric_token(&wrong_token).is_err());
+
+    let unlocked_st = vault.unlock_with_biometric_token(&bio_token).unwrap();
+    assert!(unlocked_st.unlocked);
+    assert!(unlocked_st.pq_live_verified);
+    assert!(unlocked_st.biometric_enabled);
+
+    // Disable biometric -> Slot #2 overwritten with CSPRNG chaff -> old token rejected
+    vault.disable_biometric_unlock().unwrap();
+    assert!(!vault.status().unwrap().biometric_enabled);
+    vault.lock();
+    assert!(vault.unlock_with_biometric_token(&bio_token).is_err());
+}

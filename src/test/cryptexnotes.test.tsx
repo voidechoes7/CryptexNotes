@@ -153,4 +153,28 @@ describe("CryptexNotes Frontend, Calendar, Lock State & Zero-Leak Suite", () => 
     expect(imported.title).toBe("Título Importado");
     expect(imported.tags).toContain("finanzas/2026");
   });
+
+  it("supports creating/switching multiple vaults on entry and unlocking via Biometric Key Slot #2", async () => {
+    await useVaultStore.getState().createVault("PrimaryVault!26");
+    expect(useVaultStore.getState().status?.pq_live_verified).toBe(true);
+
+    // Enable Biometric Unlock (Key Slot #2), lock, and unlock with Biometrics
+    await useVaultStore.getState().enableBiometricUnlock();
+    expect(useVaultStore.getState().status?.biometric_enabled).toBe(true);
+    await useVaultStore.getState().lockVault();
+    expect(useVaultStore.getState().status?.unlocked).toBe(false);
+
+    await useVaultStore.getState().unlockWithBiometric();
+    expect(useVaultStore.getState().status?.unlocked).toBe(true);
+
+    // Disable biometrics -> clears Key Slot #2
+    await useVaultStore.getState().disableBiometricUnlock();
+    expect(useVaultStore.getState().status?.biometric_enabled).toBe(false);
+
+    // Create a second independent named vault and verify both appear in entry vault list
+    await useVaultStore.getState().createNamedVault("Trabajo Secreto", "WorkVaultPass!26");
+    const vaults = useVaultStore.getState().vaults;
+    expect(vaults.length).toBeGreaterThanOrEqual(2);
+    expect(vaults.some((v) => v.name === "Trabajo Secreto")).toBe(true);
+  });
 });

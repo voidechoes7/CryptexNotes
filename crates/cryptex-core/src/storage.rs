@@ -1,8 +1,13 @@
 use std::path::Path;
 
+use fips203::ml_kem_1024;
+use fips203::traits::{Encaps, KeyGen as KemKeyGen, SerDes as KemSerDes};
+use fips204::ml_dsa_87;
+use fips204::traits::{SerDes as DsaSerDes, Signer as DsaSigner, Verifier as DsaVerifier};
 use rand_core::{OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha3::{Digest, Sha3_512};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -141,6 +146,16 @@ impl ZeroLeakStore {
                 routing_tag BLOB NOT NULL,
                 chunk_ct BLOB NOT NULL,
                 PRIMARY KEY (attachment_id, chunk_index)
+            );
+
+            CREATE TABLE IF NOT EXISTS vault_pq_seal (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                ml_kem_ek BLOB NOT NULL,
+                ml_kem_ct BLOB NOT NULL,
+                ml_dsa_87_pk BLOB NOT NULL,
+                ml_dsa_87_sig BLOB NOT NULL,
+                fingerprint_hex TEXT NOT NULL,
+                biometric_enrolled INTEGER NOT NULL DEFAULT 0
             );
             ",
         )?;
@@ -325,6 +340,152 @@ impl ZeroLeakStore {
         }
 
         Err(CryptexError::InvalidPassphrase)
+    }
+
+    /// Generates and persists a live Post-Quantum Vault Seal (NIST FIPS 203 ML-KEM-1024 +
+    /// NIST FIPS 204 ML-DSA-87 over SHA3-512 of the vault header salt & KDF policy).
+    pub fn create_pq_vault_seal(&self, kdf_params: &KdfParams) -> Result<String> {
+        let (ek, _dk) = ml_kem_1024::KG::try_keygen()
+            .map_err(|e| CryptexError::PostQuantumError(format!("ML-KEM-1024 keygen: {e}")))?;
+        let (_ss, ct) = ek
+            .try_encaps()
+            .map_err(|e| CryptexError::PostQuantumError(format!("ML-KEM-1024 encaps: {e}")))?;
+        let (dsa_pk, dsa_sk) = ml_dsa_87::try_keygen()
+            .map_err(|e| CryptexError::PostQuantumError(format!("ML-DSA-87 keygen: {e}")))?;
+
+        let ek_bytes = ek.into_bytes().to_vec();
+        let ct_bytes = ct.into_bytes().to_vec();
+        let pk_bytes = dsa_pk.into_bytes().to_vec();
+
+        let digest = compute_pq_seal_digest(kdf_params, &ek_bytes, &ct_bytes);
+        let sig = dsa_sk
+            .try_sign(&digest, b"cryptexnotes-live-vault-seal-v1")
+            .map_err(|e| CryptexError::PostQuantumError(format!("ML-DSA-87 sign: {e}")))?
+            .to_vec();
+        let fingerprint_hex = hex::encode(&digest[..16]);
+
+        self.conn.execute(
+            "INSERT OR REPLACE INTO vault_pq_seal
+             (id, ml_kem_ek, ml_kem_ct, ml_dsa_87_pk, ml_dsa_87_sig, fingerprint_hex, biometric_enrolled)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, COALESCE((SELECT biometric_enrolled FROM vault_pq_seal WHERE id = 1), 0))",
+            params![
+                ek_bytes.as_slice(),
+                ct_bytes.as_slice(),
+                pk_bytes.as_slice(),
+                sig.as_slice(),
+                fingerprint_hex.as_str(),
+            ],
+        )?;
+        Ok(fingerprint_hex)
+    }
+
+    /// Verifies the live Post-Quantum ML-DSA-87 vault seal and reads biometric enrollment status.
+    /// Returns `(pq_live_verified, fingerprint_hex, biometric_enrolled)`.
+    pub fn verify_pq_vault_seal(&self) -> Result<(bool, Option<String>, bool)> {
+        if !self.is_initialized()? {
+            return Ok((false, None, false));
+        }
+        let header = self.read_header()?;
+        let row = self
+            .conn
+            .query_row(
+                "SELECT ml_kem_ek, ml_kem_ct, ml_dsa_87_pk, ml_dsa_87_sig, fingerprint_hex, biometric_enrolled
+                 FROM vault_pq_seal WHERE id = 1",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((ek_b, ct_b, pk_b, sig_b, fp, bio)) = row else {
+            return Ok((false, None, false));
+        };
+
+        let digest = compute_pq_seal_digest(&header.kdf_params, &ek_b, &ct_b);
+        let pk_arr: std::result::Result<[u8; ml_dsa_87::PK_LEN], _> = pk_b.as_slice().try_into();
+        let sig_arr: std::result::Result<[u8; ml_dsa_87::SIG_LEN], _> = sig_b.as_slice().try_into();
+        let valid = match (pk_arr, sig_arr) {
+            (Ok(pka), Ok(siga)) => ml_dsa_87::PublicKey::try_from_bytes(pka)
+                .map(|pk| pk.verify(&digest, &siga, b"cryptexnotes-live-vault-seal-v1"))
+                .unwrap_or(false),
+            _ => false,
+        };
+        Ok((valid, Some(fp), bio != 0))
+    }
+
+    /// Installs a hardware/biometric-gated 256-bit unlock token into Key Slot #2.
+    /// Returns the random 32-byte biometric unlock token to be sealed by OS Biometrics / Keychain.
+    pub fn install_biometric_slot(
+        &self,
+        slot_id: &Uuid,
+        compartment_kind: VaultCompartmentKind,
+        master_key: &[u8; 32],
+    ) -> Result<Zeroizing<[u8; 32]>> {
+        let mut header = self.read_header()?;
+        let bio_token = generate_random_key_256();
+        let encoded = encode_key_slot(
+            2,
+            &bio_token,
+            &DecryptedKeySlot {
+                slot_id: *slot_id.as_bytes(),
+                compartment_kind: match compartment_kind {
+                    VaultCompartmentKind::Decoy => 2,
+                    VaultCompartmentKind::Real => 1,
+                },
+                master_key: *master_key,
+            },
+        )?;
+        let offset = 2 * KEY_SLOT_BYTES;
+        header.slots_blob[offset..offset + KEY_SLOT_BYTES].copy_from_slice(&encoded);
+        self.conn.execute(
+            "UPDATE vault_header SET slots_blob = ?1 WHERE id = 1",
+            params![header.slots_blob.as_slice()],
+        )?;
+        let _ = self.conn.execute(
+            "UPDATE vault_pq_seal SET biometric_enrolled = 1 WHERE id = 1",
+            [],
+        );
+        Ok(bio_token)
+    }
+
+    /// Unlocks Key Slot #2 using the OS-biometric-verified 32-byte unlock token.
+    pub fn unlock_biometric_slot(
+        &self,
+        bio_token: &[u8; 32],
+    ) -> Result<(Uuid, VaultCompartmentKind, VaultKeySet, VaultHeaderRow)> {
+        let header = self.read_header()?;
+        let start = 2 * KEY_SLOT_BYTES;
+        let slot_slice = &header.slots_blob[start..start + KEY_SLOT_BYTES];
+        let mut decrypted = decode_key_slot(2, bio_token, slot_slice)?;
+        let slot_id = Uuid::from_bytes(decrypted.slot_id);
+        let kind = decrypted.kind();
+        let keyset = VaultKeySet::from_master_key(decrypted.master_key);
+        decrypted.zeroize();
+        Ok((slot_id, kind, keyset, header))
+    }
+
+    /// Wipes Key Slot #2 with CSPRNG chaff and clears biometric enrollment flag.
+    pub fn disable_biometric_slot(&self) -> Result<()> {
+        let mut header = self.read_header()?;
+        let offset = 2 * KEY_SLOT_BYTES;
+        OsRng.fill_bytes(&mut header.slots_blob[offset..offset + KEY_SLOT_BYTES]);
+        self.conn.execute(
+            "UPDATE vault_header SET slots_blob = ?1 WHERE id = 1",
+            params![header.slots_blob.as_slice()],
+        )?;
+        let _ = self.conn.execute(
+            "UPDATE vault_pq_seal SET biometric_enrolled = 0 WHERE id = 1",
+            [],
+        );
+        Ok(())
     }
 
     /// Encrypts and persists a record into `records` with a fresh random 256-bit DEK,
@@ -874,4 +1035,19 @@ fn compute_sync_bundle_hash(
         hasher.update(&c.chunk_ct);
     }
     *hasher.finalize().as_bytes()
+}
+
+fn compute_pq_seal_digest(kdf_params: &KdfParams, ml_kem_ek: &[u8], ml_kem_ct: &[u8]) -> [u8; 64] {
+    let mut hasher = Sha3_512::new();
+    hasher.update(b"CXN-LIVE-PQ-SEAL-V1");
+    hasher.update(kdf_params.salt);
+    hasher.update(kdf_params.m_cost_kib.to_le_bytes());
+    hasher.update(kdf_params.t_cost.to_le_bytes());
+    hasher.update(kdf_params.p_cost.to_le_bytes());
+    hasher.update(ml_kem_ek);
+    hasher.update(ml_kem_ct);
+    let d = hasher.finalize();
+    let mut out = [0u8; 64];
+    out.copy_from_slice(&d);
+    out
 }

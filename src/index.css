@@ -329,8 +329,33 @@ body,
   height: 0;
   pointer-events: none;
 }
+.cx-editor-prose hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.25rem 0;
+}
+.cx-editor-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cx-editor-prose mark {
+  border-radius: 0.25rem;
+  padding: 0.05em 0.22em;
+  color: #0b0f14;
+}
 
-/* Mobile safe-area support */
+/* Mobile safe-area & clean scrollable ribbon helpers */
+.pt-safe {
+  padding-top: max(0.65rem, env(safe-area-inset-top));
+}
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

@@ -17,7 +17,35 @@ use zeroize::Zeroizing;
 
 pub struct VaultState {
     vault: Mutex<CryptexVault>,
-    vault_path: PathBuf,
+    active_vault_path: Mutex<PathBuf>,
+    data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultDescriptor {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub initialized: bool,
+    pub biometric_enabled: bool,
+    pub pq_live_verified: bool,
+    pub is_active: bool,
+    pub size_bytes: u64,
+}
+
+fn sanitize_vault_slug(name: &str) -> String {
+    let slug: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        format!("vault-{}", &Uuid::new_v4().to_string()[..8])
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn map_err(e: impl std::fmt::Display) -> String {
@@ -47,8 +75,176 @@ fn vault_status(state: State<'_, VaultState>) -> Result<VaultStatus, String> {
 }
 
 #[tauri::command]
-fn vault_path_info(state: State<'_, VaultState>) -> String {
-    state.vault_path.to_string_lossy().into_owned()
+fn vault_path_info(state: State<'_, VaultState>) -> Result<String, String> {
+    let p = state.active_vault_path.lock().map_err(map_err)?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn list_vaults(state: State<'_, VaultState>) -> Result<Vec<VaultDescriptor>, String> {
+    let active_path = state.active_vault_path.lock().map_err(map_err)?.clone();
+    let vaults_dir = state.data_dir.join("vaults");
+    let _ = fs::create_dir_all(&vaults_dir);
+
+    let mut paths: Vec<(String, String, PathBuf)> = vec![(
+        "primary".to_string(),
+        "Bóveda Principal".to_string(),
+        state.data_dir.join("vault.cxdb"),
+    )];
+
+    if let Ok(entries) = fs::read_dir(&vaults_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("cxdb") {
+                let stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("boveda")
+                    .to_string();
+                let pretty = stem
+                    .split('-')
+                    .map(|w| {
+                        let mut cs = w.chars();
+                        match cs.next() {
+                            Some(first) => first.to_uppercase().collect::<String>() + cs.as_str(),
+                            None => String::new(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                paths.push((stem, pretty, p));
+            }
+        }
+    }
+
+    // If an external vault is currently active and not in our standard folders, include it.
+    if !paths.iter().any(|(_, _, p)| p == &active_path) {
+        let stem = active_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("externa")
+            .to_string();
+        paths.push((format!("ext-{stem}"), format!("Externa · {stem}"), active_path.clone()));
+    }
+
+    let profile = KdfProfile::current_platform();
+    let mut descriptors = Vec::new();
+    for (id, name, path) in paths {
+        let is_active = path == active_path;
+        let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let (initialized, biometric_enabled, pq_live_verified) = if is_active {
+            let v = state.vault.lock().map_err(map_err)?;
+            match v.status() {
+                Ok(st) => (st.initialized, st.biometric_enabled, st.pq_live_verified),
+                Err(_) => (false, false, false),
+            }
+        } else if path.exists() {
+            match CryptexVault::open(&path, profile).and_then(|v| v.status()) {
+                Ok(st) => (st.initialized, st.biometric_enabled, st.pq_live_verified),
+                Err(_) => (false, false, false),
+            }
+        } else {
+            (false, false, false)
+        };
+
+        descriptors.push(VaultDescriptor {
+            id,
+            name,
+            path: path.to_string_lossy().into_owned(),
+            initialized,
+            biometric_enabled,
+            pq_live_verified,
+            is_active,
+            size_bytes,
+        });
+    }
+
+    Ok(descriptors)
+}
+
+#[tauri::command]
+fn select_vault(state: State<'_, VaultState>, vault_path: String) -> Result<VaultStatus, String> {
+    let target = PathBuf::from(&vault_path);
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let profile = KdfProfile::current_platform();
+    let new_vault = CryptexVault::open(&target, profile).map_err(map_err)?;
+    let status = new_vault.status().map_err(map_err)?;
+    {
+        let mut guard = state.vault.lock().map_err(map_err)?;
+        guard.lock();
+        *guard = new_vault;
+    }
+    {
+        let mut p_guard = state.active_vault_path.lock().map_err(map_err)?;
+        *p_guard = target;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn create_named_vault(
+    state: State<'_, VaultState>,
+    name: String,
+    passphrase: String,
+    hardware_pepper: Option<String>,
+) -> Result<VaultStatus, String> {
+    let vaults_dir = state.data_dir.join("vaults");
+    fs::create_dir_all(&vaults_dir).map_err(map_err)?;
+    let slug = sanitize_vault_slug(&name);
+    let target = vaults_dir.join(format!("{slug}.cxdb"));
+    let profile = KdfProfile::current_platform();
+    let mut new_vault = CryptexVault::open(&target, profile).map_err(map_err)?;
+
+    let pw = Zeroizing::new(passphrase);
+    let pepper = hardware_pepper.map(Zeroizing::new);
+    let status = new_vault
+        .create_vault(pw.as_bytes(), pepper.as_ref().map(|p| p.as_bytes()), None)
+        .map_err(map_err)?;
+
+    {
+        let mut guard = state.vault.lock().map_err(map_err)?;
+        guard.lock();
+        *guard = new_vault;
+    }
+    {
+        let mut p_guard = state.active_vault_path.lock().map_err(map_err)?;
+        *p_guard = target;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn vault_enable_biometric(state: State<'_, VaultState>) -> Result<String, String> {
+    let vault = state.vault.lock().map_err(map_err)?;
+    let token = vault.enable_biometric_unlock().map_err(map_err)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(&*token))
+}
+
+#[tauri::command]
+fn vault_unlock_biometric(
+    state: State<'_, VaultState>,
+    biometric_token_b64: String,
+) -> Result<VaultStatus, String> {
+    let raw = Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(biometric_token_b64)
+            .map_err(map_err)?,
+    );
+    if raw.len() != 32 {
+        return Err("invalid biometric token length".to_string());
+    }
+    let mut token = Zeroizing::new([0u8; 32]);
+    token.copy_from_slice(&raw);
+    let mut vault = state.vault.lock().map_err(map_err)?;
+    vault.unlock_with_biometric_token(&token).map_err(map_err)
+}
+
+#[tauri::command]
+fn vault_disable_biometric(state: State<'_, VaultState>) -> Result<(), String> {
+    let vault = state.vault.lock().map_err(map_err)?;
+    vault.disable_biometric_unlock().map_err(map_err)
 }
 
 #[tauri::command]
@@ -628,7 +824,8 @@ pub fn run() {
 
             app.manage(VaultState {
                 vault: Mutex::new(vault),
-                vault_path,
+                active_vault_path: Mutex::new(vault_path),
+                data_dir,
             });
             Ok(())
         })
@@ -648,6 +845,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vault_status,
             vault_path_info,
+            list_vaults,
+            select_vault,
+            create_named_vault,
+            vault_enable_biometric,
+            vault_unlock_biometric,
+            vault_disable_biometric,
             vault_create,
             vault_unlock,
             vault_lock,

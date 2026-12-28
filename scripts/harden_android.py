@@ -46,10 +46,15 @@ def harden_manifest():
         xml,
     )
 
-    # Explicitly force Android Manifest Merger to REMOVE INTERNET from any library AAR
+    # Explicitly force Android Manifest Merger to REMOVE INTERNET from any library AAR,
+    # and allow native Android BiometricPrompt (fingerprint/face) strictly offline.
+    bio_perm = ""
+    if "android.permission.USE_BIOMETRIC" not in xml:
+        bio_perm = '    <uses-permission android:name="android.permission.USE_BIOMETRIC" />\n'
     removal_block = (
-        '    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />\n'
-        '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />\n'
+        bio_perm
+        + '    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />\n'
+        + '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />\n'
     )
     xml = xml.replace("<application", removal_block + "    <application", 1)
 

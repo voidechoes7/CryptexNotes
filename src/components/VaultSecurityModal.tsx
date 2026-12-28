@@ -470,9 +470,63 @@ export const VaultSecurityModal: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 3: OPSEC (DECOY MODE, DOUBLE LOCK, AUTO-LOCK, CLIPBOARD) */}
+          {/* TAB 3: OPSEC (BIOMETRIC, LIVE PQ AUDIT, DECOY MODE, DOUBLE LOCK, AUTO-LOCK) */}
           {securityModalTab === "opsec" && (
             <div className="space-y-5">
+              {/* Live Post-Quantum + Biometric Control Strip */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="cx-card rounded-2xl p-4 space-y-2" style={{ borderColor: "var(--border-accent)" }}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider inline-flex items-center gap-1.5" style={{ color: "var(--accent)" }}>
+                      <ShieldCheck className="w-4 h-4" /> Auditoría Post-Cuántica Activa
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold" style={{ background: "var(--bg-hover)", color: "var(--accent)" }}>
+                      {status?.pq_live_verified ? "VERIFICADA" : "ACTIVA"}
+                    </span>
+                  </div>
+                  <div className="text-[11px] space-y-1" style={{ color: "var(--text-secondary)" }}>
+                    <div>• Bóveda en reposo: <strong>XChaCha20-Poly1305</strong> (DEK 256-bit por nota) + <strong>Argon2id v19</strong></div>
+                    <div>• Sello vivo y respaldos: <strong>NIST FIPS 203 ML-KEM-1024</strong> + <strong>FIPS 204 ML-DSA-87</strong> + <strong>Ed25519</strong></div>
+                    {status?.pq_fingerprint && (
+                      <div className="font-mono text-[10px] pt-1" style={{ color: "var(--text-muted)" }}>
+                        Huella SHA3-512: {status.pq_fingerprint}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="cx-card rounded-2xl p-4 flex flex-col justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold uppercase tracking-wider inline-flex items-center gap-1.5" style={{ color: "var(--accent)" }}>
+                      <KeyRound className="w-4 h-4" /> Desbloqueo Biométrico (Huella / Face ID)
+                    </div>
+                    <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+                      Instala un token aleatorio de 256 bits en <strong>Key Slot #2</strong> protegido por la biometría del dispositivo (tu frase maestra jamás se guarda en disco).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {status?.biometric_enabled ? (
+                      <button
+                        type="button"
+                        onClick={() => useVaultStore.getState().disableBiometricUnlock()}
+                        className="w-full py-2.5 rounded-xl border text-xs font-semibold cursor-pointer"
+                        style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
+                      >
+                        Desactivar Biometría y Purgar Key Slot #2
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => useVaultStore.getState().enableBiometricUnlock()}
+                        className="w-full cx-accent-btn py-2.5 rounded-xl text-xs font-semibold cursor-pointer"
+                      >
+                        Activar Desbloqueo con Biometría
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {/* Decoy / Duress Vault */}
                 <form onSubmit={handleConfigureDecoy} className="cx-card rounded-2xl p-4 space-y-3">

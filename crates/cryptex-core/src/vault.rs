@@ -109,11 +109,19 @@ impl CryptexVault {
     /// Returns sanitized status metadata (never reveals whether a Decoy vault exists).
     pub fn status(&self) -> Result<VaultStatus> {
         let initialized = self.store.is_initialized()?;
+        let (pq_live_verified, pq_fingerprint, biometric_enabled) = if initialized {
+            self.store.verify_pq_vault_seal().unwrap_or((false, None, false))
+        } else {
+            (false, None, false)
+        };
         match &self.session {
             Some(s) => Ok(VaultStatus {
                 initialized,
                 unlocked: true,
                 has_hardware_pepper: s.has_hardware_pepper,
+                biometric_enabled,
+                pq_live_verified,
+                pq_fingerprint,
                 kdf_m_kib: s.kdf_m_kib,
                 kdf_t: s.kdf_t,
                 kdf_p: s.kdf_p,
@@ -140,6 +148,9 @@ impl CryptexVault {
                     initialized,
                     unlocked: false,
                     has_hardware_pepper: has_hw,
+                    biometric_enabled,
+                    pq_live_verified,
+                    pq_fingerprint,
                     kdf_m_kib: m,
                     kdf_t: t,
                     kdf_p: p,
@@ -153,7 +164,8 @@ impl CryptexVault {
         }
     }
 
-    /// Creates and immediately unlocks a brand-new encrypted vault with a default starter notebook.
+    /// Creates and immediately unlocks a brand-new encrypted vault with a default starter notebook
+    /// and a live NIST FIPS 203 ML-KEM-1024 + NIST FIPS 204 ML-DSA-87 vault seal.
     pub fn create_vault(
         &mut self,
         passphrase: &[u8],
@@ -164,6 +176,7 @@ impl CryptexVault {
         let (slot_id, keyset) =
             self.store
                 .initialize_vault(passphrase, hardware_pepper, &kdf_params, self.profile)?;
+        let _ = self.store.create_pq_vault_seal(&kdf_params)?;
 
         let session = ActiveSession {
             slot_id,
@@ -381,6 +394,49 @@ impl CryptexVault {
         self.hydrate_session_from_store(&mut session)?;
         self.session = Some(session);
         self.status()
+    }
+
+    /// Enrolls Biometric Unlock (Face ID / Touch ID / Fingerprint / Windows Hello) by installing
+    /// a random 256-bit biometric unlock token in Key Slot #2. Never stores the Master Passphrase.
+    pub fn enable_biometric_unlock(&self) -> Result<Zeroizing<[u8; 32]>> {
+        let s = self.require_session()?;
+        self.store
+            .install_biometric_slot(&s.slot_id, s.compartment_kind, &s.keyset.master_key)
+    }
+
+    /// Unlocks the vault via Key Slot #2 using the OS-biometric-verified 32-byte token.
+    pub fn unlock_with_biometric_token(&mut self, bio_token: &[u8; 32]) -> Result<VaultStatus> {
+        self.lock();
+        let (slot_id, kind, keyset, header) = self.store.unlock_biometric_slot(bio_token)?;
+        let mut session = ActiveSession {
+            slot_id,
+            compartment_kind: kind,
+            keyset,
+            kdf_m_kib: header.kdf_params.m_cost_kib,
+            kdf_t: header.kdf_params.t_cost,
+            kdf_p: header.kdf_params.p_cost,
+            has_hardware_pepper: header.has_hardware_pepper,
+            settings: VaultSettings::default(),
+            notebooks: HashMap::new(),
+            sections: HashMap::new(),
+            notes: HashMap::new(),
+            locked_notes: HashMap::new(),
+            versions: HashMap::new(),
+            events: HashMap::new(),
+            attachments: HashMap::new(),
+            double_lock_slots: HashMap::new(),
+            unlocked_double_locks: HashMap::new(),
+            search_index: RamSearchIndex::new(),
+        };
+        self.hydrate_session_from_store(&mut session)?;
+        self.session = Some(session);
+        self.status()
+    }
+
+    /// Disables Biometric Unlock and overwrites Key Slot #2 with CSPRNG chaff.
+    pub fn disable_biometric_unlock(&self) -> Result<()> {
+        let _ = self.require_session()?;
+        self.store.disable_biometric_slot()
     }
 
     /// Immediately locks the vault, purges & zeroizes all keys, notes, calendar events,
